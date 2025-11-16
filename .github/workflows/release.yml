@@ -1,0 +1,165 @@
+name: Release Build and Deploy
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version'
+        required: true
+        default: 'v1.0.0'
+
+env:
+  UNITY_VERSION: 2022.3.15f1
+
+jobs:
+  create-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    outputs:
+      upload_url: ${{ steps.create_release.outputs.upload_url }}
+      version: ${{ steps.get_version.outputs.version }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get Version
+        id: get_version
+        run: |
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+          else
+            echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Generate Changelog
+        id: changelog
+        run: |
+          echo "Generating changelog..."
+          # Generate changelog from git commits
+          git log --pretty=format:"- %s (%h)" $(git describe --tags --abbrev=0 HEAD^)..HEAD > CHANGELOG.md
+
+      - name: Create Release
+        id: create_release
+        uses: actions/create-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.get_version.outputs.version }}
+          release_name: BhootScope ${{ steps.get_version.outputs.version }}
+          body_path: CHANGELOG.md
+          draft: false
+          prerelease: false
+
+  build-and-upload:
+    name: Build and Upload ${{ matrix.platform.name }}
+    runs-on: ubuntu-latest
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - name: Windows
+            target: StandaloneWindows64
+            extension: .exe
+          - name: Linux
+            target: StandaloneLinux64
+            extension: .x86_64
+          - name: Quest
+            target: Android
+            extension: .apk
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Cache Unity Library
+        uses: actions/cache@v3
+        with:
+          path: Library
+          key: Library-Release-${{ matrix.platform.target }}-${{ env.UNITY_VERSION }}
+          restore-keys: |
+            Library-${{ matrix.platform.target }}-
+
+      - name: Build Unity Project
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: ${{ env.UNITY_VERSION }}
+          targetPlatform: ${{ matrix.platform.target }}
+          buildName: BhootScope
+          buildsPath: builds
+          versioning: Tag
+
+      - name: Create Distribution Package
+        run: |
+          cd builds/${{ matrix.platform.target }}
+          zip -r ../../BhootScope-${{ needs.create-release.outputs.version }}-${{ matrix.platform.name }}.zip .
+
+      - name: Upload Release Asset
+        uses: actions/upload-release-asset@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          upload_url: ${{ needs.create-release.outputs.upload_url }}
+          asset_path: ./BhootScope-${{ needs.create-release.outputs.version }}-${{ matrix.platform.name }}.zip
+          asset_name: BhootScope-${{ needs.create-release.outputs.version }}-${{ matrix.platform.name }}.zip
+          asset_content_type: application/zip
+
+  deploy-quest:
+    name: Deploy to Meta Quest Store
+    runs-on: ubuntu-latest
+    needs: build-and-upload
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    environment:
+      name: production-quest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download Quest Build
+        uses: actions/download-artifact@v3
+        with:
+          name: Build-Android
+
+      - name: Prepare for Quest Store Upload
+        run: |
+          echo "Preparing Quest build for store submission..."
+          # Add store-specific preparation steps
+
+      # Note: Actual Meta Quest Store upload requires Meta credentials
+      # and their CLI tools. This is a placeholder for the process.
+      - name: Upload to Meta Quest Store (Manual)
+        run: |
+          echo "Quest store upload requires manual submission via Oculus Developer Portal"
+          echo "Build is ready at: $(pwd)"
+
+  notify:
+    name: Send Notifications
+    runs-on: ubuntu-latest
+    needs: [create-release, build-and-upload]
+    if: always()
+
+    steps:
+      - name: Send Discord Notification
+        if: success()
+        run: |
+          echo "Release ${{ needs.create-release.outputs.version }} completed successfully!"
+          # Add Discord webhook notification here
+
+      - name: Send Failure Notification
+        if: failure()
+        run: |
+          echo "Release build failed! Check logs for details."
+          # Add failure notification here
