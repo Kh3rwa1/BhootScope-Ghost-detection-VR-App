@@ -40,7 +40,7 @@ namespace BhootScope.Ghost
         [SerializeField] private float _wanderWaitTime = 5f;
 
         [Header("Hunting Behavior")]
-        [SerializeField] private float _huntingSpeed Multiplier = 1.5f;
+        [SerializeField] private float _huntingSpeedMultiplier = 1.5f;
         [SerializeField] private float _losePlayerTime = 10f;
 
         [Header("Audio")]
