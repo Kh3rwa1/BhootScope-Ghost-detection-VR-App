@@ -12,9 +12,81 @@ namespace BhootScope.Utils
     /// </summary>
     public static class SecurityHelper
     {
-        // Encryption key - In production, this should be securely generated and stored
-        private const string ENCRYPTION_KEY = "BhootScope_2025_SecureKey_Change_In_Production!";
-        private static readonly byte[] _salt = Encoding.UTF8.GetBytes("BhootScope_Salt_2025");
+        private static string _encryptionKey;
+        private static byte[] _salt;
+        private static bool _isInitialized;
+        private static readonly object _initLock = new object();
+
+        /// <summary>
+        /// Initializes the security helper with secure key management.
+        /// Keys are derived from device-specific data or environment variables.
+        /// </summary>
+        public static void Initialize()
+        {
+            if (_isInitialized) return;
+
+            lock (_initLock)
+            {
+                if (_isInitialized) return;
+
+                // Try to get key from environment variable first (for CI/CD and production)
+                _encryptionKey = Environment.GetEnvironmentVariable("BHOOTSCOPE_ENCRYPTION_KEY");
+
+                if (string.IsNullOrEmpty(_encryptionKey))
+                {
+                    // Generate device-specific key using hardware identifiers
+                    _encryptionKey = GenerateDeviceSpecificKey();
+                }
+
+                // Generate salt from device identifier
+                string saltBase = Environment.GetEnvironmentVariable("BHOOTSCOPE_SALT")
+                    ?? SystemInfo.deviceUniqueIdentifier;
+                _salt = GenerateSecureSalt(saltBase);
+
+                _isInitialized = true;
+                Logger.LogInfo("SecurityHelper initialized with secure key management");
+            }
+        }
+
+        /// <summary>
+        /// Generates a device-specific encryption key using hardware identifiers.
+        /// </summary>
+        private static string GenerateDeviceSpecificKey()
+        {
+            // Combine multiple device identifiers for uniqueness
+            string deviceData = $"{SystemInfo.deviceUniqueIdentifier}_{SystemInfo.deviceModel}_{SystemInfo.operatingSystem}";
+
+            using (SHA256 sha256 = SHA256.Create())
+            {
+                byte[] hash = sha256.ComputeHash(Encoding.UTF8.GetBytes(deviceData));
+                return Convert.ToBase64String(hash);
+            }
+        }
+
+        /// <summary>
+        /// Generates a secure salt from the provided base string.
+        /// </summary>
+        private static byte[] GenerateSecureSalt(string saltBase)
+        {
+            using (SHA256 sha256 = SHA256.Create())
+            {
+                byte[] hash = sha256.ComputeHash(Encoding.UTF8.GetBytes(saltBase + "_BhootScope_Salt"));
+                byte[] salt = new byte[16];
+                Array.Copy(hash, salt, 16);
+                return salt;
+            }
+        }
+
+        /// <summary>
+        /// Ensures the security helper is initialized before use.
+        /// </summary>
+        private static void EnsureInitialized()
+        {
+            if (!_isInitialized)
+            {
+                Initialize();
+            }
+        }
 
         #region Input Validation
 
@@ -102,17 +174,24 @@ namespace BhootScope.Utils
         /// <summary>
         /// Encrypts a string using AES encryption.
         /// </summary>
+        /// <param name="plainText">The text to encrypt</param>
+        /// <returns>Base64 encoded encrypted string, or empty string on failure</returns>
         public static string Encrypt(string plainText)
         {
             if (string.IsNullOrEmpty(plainText))
                 return string.Empty;
 
+            EnsureInitialized();
+
             try
             {
                 using (Aes aes = Aes.Create())
                 {
-                    // Derive key from password
-                    using (var deriveBytes = new Rfc2898DeriveBytes(ENCRYPTION_KEY, _salt, 10000))
+                    aes.Mode = CipherMode.CBC;
+                    aes.Padding = PaddingMode.PKCS7;
+
+                    // Derive key from password using PBKDF2 with 100000 iterations (OWASP recommendation)
+                    using (var deriveBytes = new Rfc2898DeriveBytes(_encryptionKey, _salt, 100000, HashAlgorithmName.SHA256))
                     {
                         aes.Key = deriveBytes.GetBytes(32);
                         aes.IV = deriveBytes.GetBytes(16);
@@ -136,17 +215,24 @@ namespace BhootScope.Utils
         /// <summary>
         /// Decrypts a string that was encrypted with AES.
         /// </summary>
+        /// <param name="cipherText">The Base64 encoded encrypted text</param>
+        /// <returns>The decrypted string, or empty string on failure</returns>
         public static string Decrypt(string cipherText)
         {
             if (string.IsNullOrEmpty(cipherText))
                 return string.Empty;
 
+            EnsureInitialized();
+
             try
             {
                 using (Aes aes = Aes.Create())
                 {
-                    // Derive key from password
-                    using (var deriveBytes = new Rfc2898DeriveBytes(ENCRYPTION_KEY, _salt, 10000))
+                    aes.Mode = CipherMode.CBC;
+                    aes.Padding = PaddingMode.PKCS7;
+
+                    // Derive key from password using PBKDF2 with 100000 iterations (OWASP recommendation)
+                    using (var deriveBytes = new Rfc2898DeriveBytes(_encryptionKey, _salt, 100000, HashAlgorithmName.SHA256))
                     {
                         aes.Key = deriveBytes.GetBytes(32);
                         aes.IV = deriveBytes.GetBytes(16);
